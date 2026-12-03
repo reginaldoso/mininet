@@ -1,0 +1,53 @@
+flowchart TB
+    subgraph NODE["Nó de Consenso — consensus/node.py (Node)"]
+        STATE["Estado do Nó (values, current_round, total_rounds, correct_processes, failed_processes, peers, total_nodes)"]
+        EM["Barramento de Eventos — events/event_manager.py (EventManager Pub/Sub)"]
+
+        subgraph PROD["Cliente / Produtor — consensus/client.py (Client)"]
+            CTRL["Controle por Vizinho (sent_to_neighbor por peer_id)"]
+            DISS["Disseminação Seletiva (envia apenas valores inéditos ao vizinho)"]
+            CTRL --> DISS
+        end
+
+        subgraph CONS["Servidor / Consumidor — consensus/server.py (Server)"]
+            RECV["Recebimento e Buffer por Rodada (pending_messages e received_from_round)"]
+            PROC["Atualização de Valores e Detecção de Falhas (Modo 2: PING/PONG -> NODE_FAILURE)"]
+            SYNC["Sincronização Reativa de Rodadas (ROUND_COMPLETED)"]
+            RECV --> PROC
+            PROC --> SYNC
+        end
+    end
+
+    subgraph COMM["Camada Preservada — communication/ (NÃO MODIFICADA)"]
+        SM["SocketManager e UDPReceiver (communication/socket_manager.py)"]
+        MSG["Message (communication/message.py)"]
+    end
+
+    subgraph RES["Camada de Métricas e Resultados — experiments/ e results/ (NÃO MODIFICADA)"]
+        MC["MetricsCollector (experiments/metrics_collector.py)"]
+        OUT["results/metrics/*.csv e results/logs/*.log (PRESERVADOS)"]
+        MC --> OUT
+    end
+
+    PEERS["Demais Nós na Rede Mininet (Hosts h1..hn via UDP)"]
+
+    STATE <--> PROD
+    STATE <--> CONS
+
+    EM -- "ROUND_STARTED" --> DISS
+    DISS -- "MESSAGE_SENT / ROUND_DISSEMINATED" --> EM
+    DISS -- "Message (CONSENSUS_UPDATE)" --> MSG
+    MSG --> SM
+    SM -- "Datagramas UDP (apenas valores novos)" --> PEERS
+    SM -- "register_sent()" --> MC
+
+    PEERS -- "Datagramas UDP (CONSENSUS_UPDATE / PING / PONG)" --> SM
+    SM -- "handle(data)" --> RECV
+    RECV -- "register_received()" --> MC
+    RECV -- "PACKET_RECEIVED" --> EM
+    EM -- "PACKET_RECEIVED / ROUND_DISSEMINATED / ROUND_MONITOR_TIMEOUT / PING_TIMEOUT / NODE_FAILURE" --> CONS
+    PROC -- "mark_known_by_neighbor()" --> CTRL
+    PROC -- "VALUE_RECEIVED / MESSAGE_RECEIVED / NODE_FAILURE" --> EM
+    SYNC -- "ROUND_COMPLETED" --> EM
+    EM -- "ROUND_COMPLETED / NODE_STARTED / CONSENSUS_REACHED" --> STATE
+    STATE -- "save(decision, rounds, success)" --> MC

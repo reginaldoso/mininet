@@ -2,468 +2,235 @@
 
 ## 1. Introdução
 
-Este documento apresenta uma proposta de **arquitetura orientada a eventos (Event-Driven Architecture)** para implementação e avaliação do algoritmo **Flooding-Based Consensus** em um ambiente de redes emuladas utilizando o **Mininet**.
+Este documento descreve a arquitetura **efetivamente orientada a eventos (Event-Driven Architecture)** implementada no projeto **Flooding-Based Consensus** sobre o emulador de redes **Mininet**.
 
-A proposta busca separar a execução do protocolo de consenso, o gerenciamento de eventos e a infraestrutura de comunicação, permitindo avaliar o comportamento do algoritmo em diferentes cenários de rede e condições de falhas.
-
-A arquitetura deverá permitir:
-- Execução independente dos processos distribuídos.
-- Comunicação entre processos por troca de mensagens.
-- Gerenciamento de eventos assíncronos.
-- Controle de rodadas do algoritmo de consenso.
-- Simulação de falhas de processos e comunicação.
-- Monitoramento e coleta de métricas experimentais.
+A arquitetura separa claramente:
+- A coordenação do nó e do protocolo de consenso (`Node`);
+- O componente **Cliente (Produtor)** (`Client`), responsável por produzir, controlar e disseminar apenas valores inéditos para cada vizinho;
+- O componente **Servidor (Consumidor)** (`Server`), responsável por receber datagramas, bufferizar mensagens de rodadas futuras, detectar falhas (no Modo 2) e reagir a eventos;
+- O barramento assíncrono de eventos (`EventManager`), que desacopla produtores e consumidores via `asyncio.Queue` (Publish/Subscribe);
+- As camadas preservadas de comunicação (`communication/`) e resultados (`results/`).
 
 ---
 
-## 2. Visão Geral da Arquitetura
+## 2. Organização dos Módulos
 
-A arquitetura será organizada em três camadas principais:
-
-1. **Camada de aplicação:** responsável pela execução do algoritmo de consenso.
-2. **Camada de gerenciamento de eventos:** responsável pelo tratamento de mensagens, sincronização e eventos de falhas.
-3. **Camada de infraestrutura:** responsável pela comunicação entre os processos utilizando o Mininet.
-
-### 2.1. Diagrama Conceitual
-
-```mermaid
-flowchart TB
-    subgraph APP["Camada de Aplicação"]
-        FC["Flooding-Based Consensus"]
-        CN["Consensus Nodes"]
-        FC --> CN
-    end
-
-    subgraph EVENT["Camada de Gerenciamento de Eventos"]
-        EM["Event Manager"]
-        MH["Message Handler"]
-        FH["Failure Handler"]
-        TH["Timer Handler"]
-
-        EM --> MH
-        EM --> FH
-        EM --> TH
-    end
-
-    subgraph INFRA["Camada de Infraestrutura"]
-        MN["Mininet"]
-        NET["Rede de Processos"]
-        MN --> NET
-    end
-
-    CN <--> EM
-    MH <--> MN
-    FH <--> MN
-    TH --> EM
+```text
+flooding-consensus/
+│
+├── main.py                         # Ponto de entrada individual de cada nó
+├── config.json                     # Configuração padrão de referência
+├── arquitetura_diagrama.mmd        # Diagrama da arquitetura em Mermaid
+│
+├── consensus/
+│   ├── __init__.py
+│   ├── node.py                     # Nó coordenador (estado, rodadas, conjuntos correto/falho)
+│   ├── client.py                   # Cliente (Produtor): controle por vizinho e disseminação
+│   └── server.py                   # Servidor (Consumidor): recepção, buffer e falhas
+│
+├── events/
+│   ├── __init__.py
+│   └── event_manager.py            # Barramento Pub/Sub assíncrono (EventManager)
+│
+├── communication/                  # MÓDULO PRESERVADO (não modificado)
+│   ├── __init__.py
+│   ├── message.py                  # Estrutura e serialização JSON de Message
+│   └── socket_manager.py           # UDPReceiver e SocketManager (asyncio DatagramProtocol)
+│
+├── experiments/
+│   ├── failure_injector.py         # Validação dos modos e injeção de falhas no Modo 2
+│   └── metrics_collector.py        # Coleta de métricas por processo em CSV
+│
+├── mininet/
+│   ├── topology.py                 # Topologia em estrela (ConsensusTopology)
+│   └── network_manager.py          # Orquestrador Mininet para os Modos 1 e 2
+│
+└── results/                        # PASTA PRESERVADA (não modificada em sua estrutura)
+    ├── logs/
+    └── metrics/
 ```
 
 ---
 
 ## 3. Componentes da Arquitetura
 
-### 3.1. Consensus Node
+### 3.1. Node (`consensus/node.py`)
 
-Cada nó representa um processo independente do sistema distribuído e executa uma instância do algoritmo *Flooding-Based Consensus*.
+Representa um processo distribuído $P_i$ executando o consenso e mantém o estado compartilhado essencial:
+- `process_id`: identificador único do processo.
+- `values` ($V$): conjunto de valores conhecidos localmente (inicia com $\{v_i\}$).
+- `peers`: dicionário `{peer_id: ip}` dos vizinhos atualmente ativos.
+- `correct_processes` e `failed_processes`: conjuntos explícitos que separam os processos considerados corretos dos processos confirmadamente falhos.
+- `total_nodes`: contador de processos ativos (decrementado quando uma falha é confirmada).
+- `current_round` e `total_rounds`: controle da rodada atual até o total de rodadas configurado pelo usuário.
+- `mode` (`1` ou `2`) e `configured_failures`: modo de operação e limite de falhas configuradas.
 
-**Responsabilidades:**
-- Armazenar o identificador do processo.
-- Manter seu valor inicial.
-- Armazenar o conjunto de valores conhecidos.
-- Controlar o número da rodada atual.
-- Enviar mensagens aos demais processos.
-- Processar mensagens recebidas.
-- Verificar as condições para avançar de rodada.
-- Calcular o resultado final do consenso.
+O `Node` conecta `EventManager`, `SocketManager`, `MetricsCollector`, `Client` e `Server` (exposto também como `self.message_handler` para manter compatibilidade integral com o módulo preservado `communication/socket_manager.py`), reagindo aos eventos `NODE_STARTED` e `ROUND_COMPLETED` e calculando a decisão final $d_i = \min(V)$ ao término da última rodada.
 
-**Principais variáveis locais:**
+### 3.2. Cliente / Produtor (`consensus/client.py`)
 
-| Variável | Descrição |
-| :--- | :--- |
-| `process_id` | Identificador do processo. |
-| $v_i$ | Valor inicial do processo. |
-| $V$ | Conjunto de valores conhecidos. |
-| $r$ | Rodada atual. |
-| $f$ | Limite máximo de falhas toleradas. |
-| $d_i$ | Valor final calculado pelo processo. |
+Responsável pela produção, controle individualizado por vizinho e disseminação dos valores:
+- Inscreve-se no evento `ROUND_STARTED`.
+- Mantém `sent_to_neighbor[peer_id]`, um conjunto individualizado para cada vizinho contendo os valores já enviados a ele ou recebidos diretamente dele (`mark_known_by_neighbor`).
+- Ao iniciar cada rodada, calcula para cada vizinho ativo:
+  $$\text{unsent}(P_j) = V \setminus \text{sent\_to\_neighbor}[P_j]$$
+- Só transmite uma mensagem `CONSENSUS_UPDATE` quando `unsent(Pj)` não é vazio, evitando retransmissões redundantes.
+- Atualiza `sent_to_neighbor[peer_id]` após cada envio e publica `MESSAGE_SENT` e `ROUND_DISSEMINATED`.
 
-A decisão final é calculada por:
+### 3.3. Servidor / Consumidor (`consensus/server.py`)
 
-$$d_i = \min(V)$$
+Responsável pelo consumo de mensagens da rede e pelo tratamento reativo de eventos:
+- Recebe pacotes via `handle(data)` (chamado por `UDPReceiver.datagram_received` em `communication/socket_manager.py`), contabiliza o recebimento em `MetricsCollector` e publica `PACKET_RECEIVED`.
+- **Bufferização por rodada (`pending_messages[round]`):** mensagens recebidas de rodadas futuras (`message.round_number > node.current_round`) ou antes da disseminação local da rodada são armazenadas no buffer indexado por rodada e processadas assim que o nó entra naquela rodada (`ROUND_DISSEMINATED`). Isso elimina o descarte de mensagens causado por micro-dessincronização do escalonador do sistema operacional.
+- Atualiza `node.values` ao receber valores novos (publicando `VALUE_RECEIVED`), registra no `Client` que o remetente já conhece os valores enviados e publica `MESSAGE_RECEIVED`.
+- Verifica imediatamente após cada mensagem se todos os pares em `correct_processes` concluíram a rodada atual; quando positivo, publica `ROUND_COMPLETED` sem necessidade de *polling*.
+- **Monitoramento e Detecção de Falhas:** um monitor não-bloqueante atua apenas quando a rodada fica ociosa ou quando há suspeita de falha no Modo 2. No Modo 2, envia sondas `PING` exclusivamente aos vizinhos silenciosos; caso não respondam `PONG` dentro de `ping_timeout`, confirma a falha publicando `NODE_FAILURE`, remove o processo falho de `peers` e `correct_processes`, move-o para `failed_processes` e decrementa `total_nodes`.
 
-### 3.2. Event Manager
+### 3.4. Barramento de Eventos (`events/event_manager.py`)
 
-O **Event Manager** é responsável pelo gerenciamento dos eventos da arquitetura, funcionando como mecanismo de coordenação entre os componentes para que cada processo reaja aos acontecimentos da execução.
+Implementa um barramento Publish/Subscribe real baseado em `asyncio.Queue`:
+- `subscribe(event_type, handler)`: registra callbacks síncronos ou assíncronos por tipo de evento.
+- `publish(event_type, data)`: enfileira eventos sem bloquear o produtor.
+- `_dispatch_loop()`: tarefa assíncrona dedicada que consome eventos em ordem FIFO e aciona todos os handlers inscritos.
 
-**Eventos previstos:**
+**Eventos do sistema:**
 
-| Evento | Descrição |
-| :--- | :--- |
-| `MESSAGE_RECEIVED` | Recebimento de uma mensagem. |
-| `MESSAGE_SENT` | Envio de uma mensagem. |
-| `ROUND_STARTED` | Início de uma rodada. |
-| `ROUND_COMPLETED` | Conclusão de uma rodada. |
-| `NODE_FAILURE` | Falha de um processo. |
-| `NODE_RECOVERY` | Recuperação de um processo. |
-| `LINK_FAILURE` | Falha de um enlace. |
-| `LINK_RECOVERY` | Recuperação de um enlace. |
-| `CONSENSUS_REACHED` | Finalização do consenso. |
-
-> **Nota:** O *Event Manager* não deve substituir a lógica do protocolo. Sua função é organizar o tratamento dos acontecimentos e encaminhá-los aos componentes responsáveis.
-
-### 3.3. Message Handler
-
-O **Message Handler** é responsável pelo tratamento das mensagens trocadas entre os processos. Quando uma mensagem é recebida, o componente deverá:
-
-1. Identificar o processo remetente.
-2. Identificar a rodada associada à mensagem.
-3. Extrair os valores transmitidos.
-4. Atualizar o conjunto local de valores conhecidos.
-5. Atualizar o controle de recebimento de mensagens.
-6. Verificar se existem condições para avançar de rodada.
-
-O mecanismo de disseminação deverá respeitar a regra do algoritmo original: **cada processo encaminha aos demais os valores que ainda não foram enviados a eles**.
-
-### 3.4. Failure Handler
-
-O **Failure Handler** gerencia os eventos relacionados a falhas, permitindo representar diferentes situações experimentais:
-- Falhas de processos.
-- Interrupção de comunicação.
-- Perda de mensagens.
-- Desconexão de enlaces.
-- Recuperação de processos.
-- Recuperação de enlaces.
-
-> **Importante:** É fundamental distinguir falhas de processos de falhas de comunicação, pois elas podem produzir efeitos diferentes sobre a execução do consenso. O *Failure Handler* deverá registrar os eventos ocorridos, permitindo correlacioná-los posteriormente com os resultados da execução.
-
-### 3.5. Timer Handler
-
-O **Timer Handler** gerencia os temporizadores utilizados na arquitetura. Suas funções incluem:
-- Controlar tempos de espera.
-- Registrar atrasos de comunicação.
-- Identificar situações de *timeout*.
-- Auxiliar na identificação experimental de processos que não respondem.
-
-> **Observação:** Um *timeout*, isoladamente, não comprova que um processo falhou. Em redes distribuídas, um processo pode estar apenas respondendo lentamente. Por isso, a utilização de temporizadores deverá respeitar o modelo de falhas e as premissas de sincronização adotadas pelo protocolo.
-
-### 3.6. Mininet
-
-O **Mininet** será utilizado como infraestrutura de emulação da rede, onde cada processo do algoritmo será executado em um *host* virtual independente.
-
-**Parâmetros configuráveis da infraestrutura:**
-- Quantidade de processos.
-- Topologias de rede.
-- Enlaces de comunicação.
-- Atrasos de transmissão.
-- Largura de banda.
-- Perda de pacotes.
-- Interrupções de enlaces.
-
-A comunicação entre os processos poderá utilizar sockets **TCP** ou **UDP**, conforme as necessidades da implementação.
+| Evento | Emissor | Consumidor(es) | Finalidade |
+| :--- | :--- | :--- | :--- |
+| `NODE_STARTED` | `Node` | `Node` | Inicia a primeira rodada (`ROUND_STARTED`). |
+| `ROUND_STARTED` | `Node` | `Client` | Dispara a disseminação seletiva por vizinho. |
+| `MESSAGE_SENT` | `Client` | Observadores | Registra envio efetivo de valores inéditos a um vizinho. |
+| `ROUND_DISSEMINATED` | `Client` | `Server` | Drena buffer da rodada e verifica conclusão. |
+| `PACKET_RECEIVED` | `Server.handle` | `Server` | Processa ou bufferiza o datagrama recebido. |
+| `VALUE_RECEIVED` | `Server` | Observadores | Sinaliza aprendizado de valores inéditos. |
+| `MESSAGE_RECEIVED` | `Server` | Observadores | Registra processamento de mensagem de consenso. |
+| `ROUND_MONITOR_TIMEOUT` | Monitor (`Server`) | `Server` | Trata ociosidade (rodada 2+) ou dispara `PING` (Modo 2). |
+| `PING_TIMEOUT` | Timer (`Server`) | `Server` | Avalia respostas `PONG` e confirma falhas reais. |
+| `NODE_FAILURE` | `Server` | `Server` / `Node` | Remove o nó falho de `peers` e decrementa `total_nodes`. |
+| `ROUND_COMPLETED` | `Server` | `Node` | Avança para a próxima rodada ou finaliza o consenso. |
+| `CONSENSUS_REACHED` | `Node` | Observadores | Sinaliza a decisão final $\min(V)$. |
 
 ---
 
-## 4. Fluxo de Execução do Algoritmo
+## 4. Fluxo de Produção, Recebimento, Disseminação e Controle por Vizinho
 
-Considere uma rede composta pelos processos:
+1. **Produção inicial:** ao receber `NODE_STARTED`, o `Node` inicia a rodada `1` com $V = \{v_i\}$.
+2. **Disseminação controlada (`Client`):**
+   - Para cada vizinho $P_j \in \text{peers}$, o `Client` calcula `V - sent_to_neighbor[Pj]`.
+   - Na rodada `1`, todos os vizinhos recebem $\{v_i\}$.
+   - Ao receber $\{v_j\}$ de $P_j$, o `Server` informa ao `Client` que $P_j$ já possui $\{v_j\}$ (`sent_to_neighbor[Pj].add(v_j)`).
+   - Na rodada `2`, $P_i$ envia a $P_j$ somente os valores aprendidos de outros nós que ainda não foram enviados a $P_j$.
+   - Se o mesmo valor chegar novamente por outro caminho, ou se em rodadas posteriores (`3+`) todos os vizinhos ativos já tiverem todos os valores conhecidos, **nenhuma retransmissão é enviada** para quem já recebeu o valor.
+3. **Recebimento e avanço reativo (`Server`):**
+   - Mensagens da rodada atual ou anteriores são processadas imediatamente; mensagens de rodadas futuras ficam em `pending_messages[r]`.
+   - Assim que todos os vizinhos em `correct_processes` tiverem contribuído na rodada $r$ (ou confirmarem ausência de novos valores), o evento `ROUND_COMPLETED` dispara o avanço de rodada sem *busy-wait* ou *polling*.
 
-$$P = \{P_1, P_2, P_3, P_4, P_5\}$$
+---
 
-Cada processo possui um valor inicial:
+## 5. Modos de Operação e Execução
 
-$$V_1 = \{10\}, \quad V_2 = \{20\}, \quad V_3 = \{5\}, \quad V_4 = \{15\}, \quad V_5 = \{30\}$$
+O sistema opera **exclusivamente** com dois modos de operação:
 
-Considere também que o algoritmo está configurado para tolerar até uma falha ($f = 1$). Consequentemente, o número de rodadas será:
+### Modo 1 — Sem falhas
+- **Parâmetros obrigatórios:** número de processos participantes (`--processes` / `--n`) e número total de rodadas (`--rounds`).
+- **Comportamento:** todos os processos permanecem ativos durante toda a simulação, sem injeção de falhas. A duração de cada rodada com tráfego depende exclusivamente do recebimento das mensagens dos processos corretos (e em rodadas sem novos valores para enviar, um curto intervalo de ociosidade encerra a rodada sem retransmitir dados).
 
-$$R = f + 1 = 2$$
-
-### 4.1. Inicialização
-
-Cada processo inicializa suas estruturas locais (o mesmo procedimento é realizado pelos demais processos):
-
-```text
-Processo P1:
-V = {10}
-r = 1
-
-Processo P2:
-V = {20}
-r = 1
+**Exemplo de execução (Mininet):**
+```bash
+sudo python3 flooding-consensus/mininet/network_manager.py --mode 1 --processes 5 --rounds 3
 ```
 
-### 4.2. Início da Rodada
-
-O *Event Manager* dispara o evento correspondente e cada processo inicia a execução da rodada:
-
-```text
-ROUND_STARTED
+**Exemplo de execução individual de nó (`main.py`):**
+```bash
+python3 flooding-consensus/main.py --id 1 --value 10 --peers '{"1":"10.0.0.1","2":"10.0.0.2","3":"10.0.0.3"}' --n 3 --rounds 2 --mode 1
 ```
 
-### 4.3. Disseminação de Mensagens
+### Modo 2 — Com falhas configuráveis
+- **Parâmetros obrigatórios:** número de processos participantes (`--processes` / `--n`), número total de rodadas (`--rounds`) e quantidade de processos com falha (`--failures`, devendo satisfazer $1 \le \text{failures} < \text{processes}$).
+- **Comportamento:** o `FailureInjector` seleciona a quantidade configurada de processos e encerra suas execuções durante o experimento. Os nós sobreviventes detectam a ausência de resposta via `PING`/`PONG` após o `detection_timeout`, disparam `NODE_FAILURE`, removem o processo falho de `peers` e `correct_processes`, decrementam `total_nodes` e continuam as rodadas até concluir o consenso.
+- *(Nota teórica: no algoritmo Flooding-Based Consensus, recomenda-se configurar `rounds >= failures + 1` para garantir convergência caso ocorram falhas durante a propagação).*
 
-Os processos enviam aos demais os valores que ainda não foram transmitidos:
-
-```text
-P1 -> P2 : {10}
-P1 -> P3 : {10}
-P1 -> P4 : {10}
-P1 -> P5 : {10}
-```
-*(O mesmo procedimento ocorre nos outros processos).*
-
-### 4.4. Recebimento de Mensagens
-
-Quando uma mensagem chega ao destino, o *Message Handler* dispara o evento `MESSAGE_RECEIVED` e o processo atualiza seu conjunto de valores conhecidos:
-
-```text
-Antes:
-V = {10}
-
-Após receber mensagem de P2:
-V = {10, 20}
+**Exemplo de execução (Mininet):**
+```bash
+sudo python3 flooding-consensus/mininet/network_manager.py --mode 2 --processes 5 --rounds 3 --failures 1
 ```
 
-### 4.5. Sincronização
-
-Cada processo verifica se recebeu as mensagens necessárias para concluir a rodada. Quando a condição de sincronização é satisfeita, o evento abaixo é registrado:
-
-```text
-ROUND_COMPLETED
+**Exemplo de execução individual de nó (`main.py`):**
+```bash
+python3 flooding-consensus/main.py --id 1 --value 10 --peers '{"1":"10.0.0.1","2":"10.0.0.2","3":"10.0.0.3"}' --n 3 --rounds 3 --mode 2 --failures 1
 ```
 
-O processo incrementa o contador da rodada e inicia a próxima. A implementação deverá preservar a condição de recebimento definida pelo algoritmo original, considerando os processos classificados como corretos.
+*(Caso `network_manager.py` seja executado em terminal interativo sem argumentos, o sistema solicita modo, número de processos, rodadas e — no Modo 2 — a quantidade de falhas pela entrada padrão.)*
 
-### 4.6. Finalização
+---
 
-Após a execução das rodadas previstas, cada processo calcula:
+## 6. Rodadas, Tratamento de Falhas e Alinhamento com as Observações
 
-$$d_i = \min(V)$$
+A refatoração atende integralmente às observações levantadas durante o desenvolvimento:
+1. **Sem timeout fixo de 5s abortando rodadas:** o antigo `round_timeout = 5` que interrompia nós com erro (`Timeout na rodada 2`) foi substituído por sincronização baseada em eventos. A rodada dura o tempo necessário para receber os valores dos processos corretos; em rodadas sem novos valores (devido à supressão de retransmissões redundantes), utiliza-se apenas um encerramento por ociosidade (Modo 1) ou confirmação de atividade via `PING`/`PONG` (Modo 2).
+2. **Separação explícita entre corretos e falhos:** `Node` mantém `correct_processes`, `failed_processes`, `peers` e `total_nodes`, atualizados atomicamente em `mark_process_failed()` quando `NODE_FAILURE` é confirmado.
+3. **Bufferização de rodadas futuras:** o descarte de mensagens `message.round_number > node.current_round` foi substituído por `pending_messages[round_number]`, eliminando deadlocks por micro-dessincronização entre processos.
 
-No exemplo apresentado, considerando a disseminação completa dos valores, temos:
+---
 
-$$d_i = 5$$
+## 7. Diagrama da Arquitetura Atualizada
 
-Assim, todos os processos corretos deverão obter o mesmo resultado, desde que as premissas de correção do algoritmo sejam satisfeitas.
+O diagrama abaixo representa a estrutura final do nó orientado a eventos, a interação entre **Cliente (Produtor)** e **Servidor (Consumidor)** via `EventManager`, o controle individualizado `sent_to_neighbor`, a comunicação UDP entre nós e a integração com os módulos preservados `communication/` e `results/`.
 
-### 4.7. Diagrama de Sequência
+- **Arquivo do diagrama:** [arquitetura_diagrama.mmd](flooding-consensus/arquitetura_diagrama.mmd)
 
 ```mermaid
-sequenceDiagram
-    participant P1 as Processo P1
-    participant EM as Event Manager
-    participant MH as Message Handler
-    participant P2 as Processo P2
-    participant MN as Mininet
+flowchart TB
+    subgraph NODE["Nó de Consenso — consensus/node.py (Node)"]
+        STATE["Estado do Nó (values, current_round, total_rounds, correct_processes, failed_processes, peers, total_nodes)"]
+        EM["Barramento de Eventos — events/event_manager.py (EventManager Pub/Sub)"]
 
-    P1->>EM: ROUND_STARTED
-    EM->>P1: Iniciar rodada
-    P1->>MH: Preparar mensagem
-    MH->>MN: Enviar mensagem
-    MN->>P2: Entregar mensagem
-    P2->>MH: MESSAGE_RECEIVED
-    MH->>P2: Atualizar conjunto V
-    P2->>EM: Verificar sincronização
-    EM->>P2: ROUND_COMPLETED
-    P2->>P2: Atualizar rodada
+        subgraph PROD["Cliente / Produtor — consensus/client.py (Client)"]
+            CTRL["Controle por Vizinho (sent_to_neighbor por peer_id)"]
+            DISS["Disseminação Seletiva (envia apenas valores inéditos ao vizinho)"]
+            CTRL --> DISS
+        end
+
+        subgraph CONS["Servidor / Consumidor — consensus/server.py (Server)"]
+            RECV["Recebimento e Buffer por Rodada (pending_messages e received_from_round)"]
+            PROC["Atualização de Valores e Detecção de Falhas (Modo 2: PING/PONG -> NODE_FAILURE)"]
+            SYNC["Sincronização Reativa de Rodadas (ROUND_COMPLETED)"]
+            RECV --> PROC
+            PROC --> SYNC
+        end
+    end
+
+    subgraph COMM["Camada Preservada — communication/ (NÃO MODIFICADA)"]
+        SM["SocketManager e UDPReceiver (communication/socket_manager.py)"]
+        MSG["Message (communication/message.py)"]
+    end
+
+    subgraph RES["Camada de Métricas e Resultados — experiments/ e results/ (NÃO MODIFICADA)"]
+        MC["MetricsCollector (experiments/metrics_collector.py)"]
+        OUT["results/metrics/*.csv e results/logs/*.log (PRESERVADOS)"]
+        MC --> OUT
+    end
+
+    PEERS["Demais Nós na Rede Mininet (Hosts h1..hn via UDP)"]
+
+    STATE <--> PROD
+    STATE <--> CONS
+
+    EM -- "ROUND_STARTED" --> DISS
+    DISS -- "MESSAGE_SENT / ROUND_DISSEMINATED" --> EM
+    DISS -- "Message (CONSENSUS_UPDATE)" --> MSG
+    MSG --> SM
+    SM -- "Datagramas UDP (apenas valores novos)" --> PEERS
+    SM -- "register_sent()" --> MC
+
+    PEERS -- "Datagramas UDP (CONSENSUS_UPDATE / PING / PONG)" --> SM
+    SM -- "handle(data)" --> RECV
+    RECV -- "register_received()" --> MC
+    RECV -- "PACKET_RECEIVED" --> EM
+    EM -- "PACKET_RECEIVED / ROUND_DISSEMINATED / ROUND_MONITOR_TIMEOUT / PING_TIMEOUT / NODE_FAILURE" --> CONS
+    PROC -- "mark_known_by_neighbor()" --> CTRL
+    PROC -- "VALUE_RECEIVED / MESSAGE_RECEIVED / NODE_FAILURE" --> EM
+    SYNC -- "ROUND_COMPLETED" --> EM
+    EM -- "ROUND_COMPLETED / NODE_STARTED / CONSENSUS_REACHED" --> STATE
+    STATE -- "save(decision, rounds, success)" --> MC
 ```
-
----
-
-## 5. Organização dos Módulos de Software
-
-Uma possível organização da implementação em Python seria:
-
-```text
-flooding-consensus/
-│
-├── main.py
-│
-├── consensus/
-│   ├── __init__.py
-│   ├── consensus_node.py
-│   ├── flooding_algorithm.py
-│   └── round_manager.py
-│
-├── events/
-│   ├── __init__.py
-│   ├── event_manager.py
-│   ├── message_handler.py
-│   ├── failure_handler.py
-│   └── timer_handler.py
-│
-├── communication/
-│   ├── __init__.py
-│   ├── message.py
-│   ├── socket_manager.py
-│   └── communication_manager.py
-│
-├── mininet/
-│   ├── topology.py
-│   └── network_manager.py
-│
-├── experiments/
-│   ├── experiment_manager.py
-│   ├── failure_scenarios.py
-│   └── metrics_collector.py
-│
-└── results/
-    ├── logs/
-    └── metrics/
-```
-
-### 5.1. Responsabilidade dos Módulos
-
-| Módulo | Responsabilidade |
-| :--- | :--- |
-| `main.py` | Inicialização da aplicação. |
-| `consensus_node.py` | Representação dos processos. |
-| `flooding_algorithm.py` | Implementação do algoritmo. |
-| `round_manager.py` | Controle das rodadas. |
-| `event_manager.py` | Gerenciamento dos eventos. |
-| `message_handler.py` | Tratamento das mensagens recebidas. |
-| `failure_handler.py` | Gerenciamento das falhas. |
-| `timer_handler.py` | Gerenciamento dos temporizadores. |
-| `message.py` | Definição da estrutura das mensagens. |
-| `socket_manager.py` | Comunicação entre processos. |
-| `topology.py` | Definição da topologia da rede. |
-| `network_manager.py` | Gerenciamento do Mininet. |
-| `experiment_manager.py` | Controle dos experimentos. |
-| `failure_scenarios.py` | Configuração dos cenários de falhas. |
-| `metrics_collector.py` | Coleta das métricas. |
-
----
-
-## 6. Cenários Experimentais
-
-A arquitetura permitirá avaliar o comportamento do algoritmo em diferentes condições:
-
-### 6.1. Cenário 1: Rede sem Falhas
-- **Objetivo:** Avaliar o comportamento básico do algoritmo.
-- **Configuração:**
-  - Todos os processos permanecem ativos.
-  - Todos os enlaces permanecem disponíveis.
-  - Não ocorre perda de mensagens.
-- **Métricas:** Tempo de execução, quantidade de mensagens, tempo de convergência e consistência dos resultados.
-
-### 6.2. Cenário 2: Falhas de Processos
-- **Objetivo:** Avaliar a tolerância a falhas de processos.
-- **Configuração:**
-  - Alguns processos são interrompidos durante a execução.
-  - A quantidade de falhas é mantida dentro do limite configurado.
-  - Os demais processos continuam executando.
-- **Resultado esperado:** Verificar se os processos corretos conseguem concluir o algoritmo.
-
-### 6.3. Cenário 3: Falhas Acima do Limite Tolerado
-- **Objetivo:** Observar o comportamento do algoritmo quando o limite de falhas é ultrapassado.
-- **Configuração:**
-  - O sistema é configurado para tolerar até $f$ falhas.
-  - São provocadas mais de $f$ falhas.
-- **Resultado esperado:** Nesse cenário, as garantias do algoritmo deixam de ser asseguradas. O objetivo será observar os efeitos sobre a execução e os resultados.
-
-### 6.4. Cenário 4: Falhas de Comunicação
-- **Objetivo:** Avaliar os efeitos de interrupções na infraestrutura de comunicação.
-- **Configuração:**
-  - Interrupção de enlaces.
-  - Aumento de atrasos.
-  - Perda de pacotes.
-  - Recuperação de conexões.
-- **Resultado esperado:** Investigar a influência das condições da rede sobre a sincronização dos processos.
-
-### 6.5. Fluxo dos Experimentos
-
-```mermaid
-flowchart TD
-    A["Iniciar experimento"] --> B["Configurar topologia Mininet"]
-    B --> C["Inicializar processos"]
-    C --> D["Configurar parâmetro f"]
-    D --> E["Executar consenso"]
-    E --> F{"Ocorreu falha?"}
-    F -->|Não| G["Registrar execução normal"]
-    F -->|Sim| H["Registrar evento de falha"]
-    H --> I["Observar comportamento dos processos"]
-    G --> J["Coletar métricas"]
-    I --> J
-    J --> K["Analisar resultados"]
-    K --> L["Finalizar experimento"]
-```
-
----
-
-## 7. Métricas de Avaliação
-
-A arquitetura deverá disponibilizar mecanismos para coletar métricas durante os experimentos, que poderão ser armazenadas em arquivos **CSV** ou **JSON** para posterior análise.
-
-| Métrica | Descrição |
-| :--- | :--- |
-| **Tempo de convergência** | Tempo necessário para finalizar o consenso. |
-| **Número de mensagens** | Total de mensagens transmitidas. |
-| **Volume de dados** | Quantidade de bytes transmitidos. |
-| **Tempo de processamento** | Tempo gasto na execução local do algoritmo. |
-| **Número de falhas** | Quantidade de falhas provocadas durante o experimento. |
-| **Rodadas executadas** | Número de rodadas realizadas. |
-| **Consistência** | Verificação da igualdade dos resultados dos processos corretos. |
-
-### 7.1. Exemplo de Registro de Métricas
-
-```json
-{
-    "experiment_id": 1,
-    "processes": 5,
-    "fault_limit": 1,
-    "rounds": 2,
-    "failures": 1,
-    "messages_sent": 20,
-    "execution_time": 2.5,
-    "consensus_values": [5, 5, 5, 5],
-    "consensus_reached": true
-}
-```
-*(Os valores apresentados são meramente ilustrativos).*
-
----
-
-## 8. Tecnologias Propostas
-
-| Tecnologia | Utilização |
-| :--- | :--- |
-| **Python** | Implementação dos processos e da lógica do protocolo. |
-| **Mininet** | Emulação da infraestrutura de rede. |
-| **Linux** | Ambiente de execução. |
-| **TCP/UDP Sockets** | Comunicação entre processos. |
-| **Asyncio** *(ou equivalente)* | Implementação do tratamento orientado a eventos. |
-| **CSV/JSON** | Armazenamento dos resultados. |
-| **Matplotlib** | Visualização dos resultados experimentais. |
-
----
-
-## 9. Considerações sobre Sincronização e Modelo de Falhas
-
-Um aspecto fundamental da arquitetura é preservar as premissas do algoritmo original. A utilização de uma arquitetura orientada a eventos não significa que o protocolo passe a operar em um modelo totalmente assíncrono, pois o *Flooding-Based Consensus* apresentado utiliza rodadas e condições de sincronização.
-
-Portanto, a implementação deverá distinguir claramente:
-- Eventos de comunicação.
-- Eventos de sincronização.
-- Falhas de processos.
-- Falhas de comunicação.
-
-Além disso, o parâmetro $f$ representa o **limite máximo de falhas toleradas**, e não a quantidade de falhas efetivamente ocorridas. A implementação deverá definir explicitamente como os processos considerados corretos são identificados e como as condições de recebimento de mensagens são verificadas, respeitando as hipóteses do algoritmo sobre a rede, a comunicação e o comportamento dos processos.
-
----
-
-## 10. Possível Contribuição Científica
-
-A proposta permite explorar uma arquitetura reutilizável para implementação e avaliação experimental de protocolos distribuídos. O *Flooding-Based Consensus* será utilizado inicialmente como estudo de caso, podendo ser estendido posteriormente para outros protocolos de consenso e algoritmos distribuídos.
-
-Uma possível contribuição científica consiste em investigar como uma arquitetura orientada a eventos pode facilitar:
-- A implementação de protocolos distribuídos.
-- A experimentação com diferentes modelos de falhas.
-- A avaliação do desempenho de algoritmos de consenso.
-- A reprodução de cenários experimentais.
-- A comparação entre diferentes protocolos.
-
----
-
-## 11. Considerações Finais
-
-A arquitetura proposta busca estabelecer uma separação clara entre a lógica do protocolo de consenso, o gerenciamento dos eventos e a infraestrutura de comunicação. O Mininet fornecerá o ambiente de emulação, enquanto os processos independentes executarão o algoritmo *Flooding-Based Consensus*.
-
-O gerenciamento orientado a eventos permitirá organizar o tratamento de mensagens, falhas e sincronização, oferecendo uma base sólida para o desenvolvimento de um ambiente experimental capaz de avaliar o comportamento de protocolos distribuídos sob diferentes condições de comunicação e falhas.

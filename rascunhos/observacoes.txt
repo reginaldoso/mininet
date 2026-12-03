@@ -41,5 +41,5 @@ chegou e foi jogada fora.
 
 Resumo prático: No papel (prova teórica do algoritmo), mensagens da rodada (r+1) não existem
 durante a rodada r. No código Python precisa manter um buffer indexado por rodada (received_msgs[round])
-para evitar perda de mensagens por micro-dessincronização do sistema operacional..
+para evitar perda de mensagens por micro-dessincronização do sistema operacional.
 

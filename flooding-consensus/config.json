@@ -1,8 +1,10 @@
 {
-    "nodes": 5,
-    "fault_limit": 1,
+    "mode": 1,
+    "processes": 5,
+    "rounds": 2,
+    "failures": 0,
     "port": 5000,
-    "round_timeout": 5,
+    "detection_timeout": 1.5,
     "topology": "star",
     "protocol": "UDP",
     "algorithm": "Flooding-Based Consensus"
