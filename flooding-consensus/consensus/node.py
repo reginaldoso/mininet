@@ -8,10 +8,10 @@ from experiments.metrics_collector import MetricsCollector
 
 
 class Node:
-    """Nó participante do algoritmo Flooding-Based Consensus orientado a eventos.
+    """Nó participante do algoritmo
 
-    Coordena o ciclo de vida do processo, mantendo o estado das rodadas e os
-    conjuntos de processos corretos e falhos, delegando produção/disseminação
+    Coordena o ciclo de vida do processo, mantém estado das rodadas e 
+    conjuntos de processos corretos e falhos, delega produção/disseminação
     ao Client (Produtor) e consumo/tratamento de eventos ao Server (Consumidor).
     """
 
@@ -46,7 +46,8 @@ class Node:
 
         self.process_id = process_id
         self.values = {initial_value}
-        # Lista de pares ativos (exclui o próprio nó para envio direto aos vizinhos).
+        
+        # Lista de pares ativos 
         self.peers = {
             int(pid): ip
             for pid, ip in peers.items()
@@ -76,7 +77,8 @@ class Node:
 
         self.client = Client(self)
         self.server = Server(self)
-        # Mantém compatibilidade com communication/socket_manager.py (preservado).
+        
+        # Mantém compatibilidade com communication/socket_manager.py
         self.message_handler = self.server
         self.socket_manager = SocketManager(self, port)
 
@@ -84,7 +86,7 @@ class Node:
         self.event_manager.subscribe("ROUND_COMPLETED", self.on_round_completed)
 
     def get_correct_peers(self):
-        """Retorna os IDs dos vizinhos atualmente considerados corretos."""
+        """Retorna IDs dos vizinhos atualmente considerados corretos."""
         return self.correct_processes - {self.process_id}
 
     def mark_process_failed(self, process_id):
@@ -99,7 +101,7 @@ class Node:
         return True
 
     async def on_node_started(self, _data):
-        """Inicia a primeira rodada após a inicialização do nó."""
+        """Inicia a primeira rodada"""
         await self.event_manager.publish("ROUND_STARTED", {"round": self.current_round})
 
     async def on_round_completed(self, data):

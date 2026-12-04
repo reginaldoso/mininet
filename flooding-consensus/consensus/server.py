@@ -5,22 +5,24 @@ from communication.message import Message
 
 
 class Server:
-    """Componente Servidor (Consumidor) do consenso.
+    """Componente Servidor (Consumidor)
 
     Recebe datagramas da camada de comunicação, trata eventos de rede e de
-    rodada, bufferiza mensagens de rodadas futuras e detecta falhas no Modo 2.
+    rodada, bufferiza mensagens da rodada atual e rodadas futuras e detecta
+    falhas quando a simulação é executada no Modo 2.
     """
 
     def __init__(self, node):
         self.node = node
         self.received_from_round = defaultdict(set)
-        # Buffer por rodada para evitar perda de mensagens de rodadas adiantadas.
-        self.pending_messages = defaultdict(list)
-        self.pong_received = defaultdict(dict)
+        
+       
+        self.pending_messages = defaultdict(list) # Buffer de mensagens por rodada
+        self.pong_received = defaultdict(dict) # vizinhos que responderam as msgs ping de monitoramento
         self.disseminated_round = 0
         self._monitor_task = None
         self._pong_task = None
-        self._last_activity_time = 0.0
+        self._last_activity_time = 0.0 # horário da última atividade.
 
         em = self.node.event_manager
         em.subscribe("ROUND_DISSEMINATED", self.on_round_disseminated)
@@ -85,7 +87,7 @@ class Server:
         self._last_activity_time = asyncio.get_running_loop().time()
         self.received_from_round[message.round_number].add(message.sender)
 
-        # O remetente já conhece os valores que enviou, evitando eco redundante.
+        # registra os valores já enviados por remetente na variável mark_known_by_neighbor
         self.node.client.mark_known_by_neighbor(message.sender, message.values)
 
         new_values = set(message.values) - self.node.values
@@ -183,11 +185,14 @@ class Server:
 
         if self.node.mode == 1:
             if round_number >= 2:
-                # Sem falhas no Modo 1: vizinhos silenciosos na rodada 2+ não tinham novos valores.
+                """
+                No Modo 1 (Sem falhas) se vizinhos não enviaram mensagem é por que não
+                tinham novos valores.
+                """
                 self.received_from_round[round_number].update(silent_peers)
                 await self._try_complete_round(round_number)
             else:
-                # Na rodada 1 do Modo 1 todos devem enviar; reativa espera sem abortar.
+                # Na rodada 1 do Modo 1 todos devem enviar; então o monitoramento deve continuar
                 self._start_round_monitor(round_number)
             return
 

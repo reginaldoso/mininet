@@ -4,20 +4,22 @@ from communication.message import Message
 
 
 class Client:
-    """Componente Cliente (Produtor) do consenso.
+    """Componente Cliente (Produtor)
 
     Responsável pela produção, controle individualizado por vizinho e
-    disseminação apenas dos valores ainda não enviados a cada destinatário.
+    disseminação dos valores a cada destinatário.
     """
 
     def __init__(self, node):
         self.node = node
-        # Mapeia neighbor_id -> conjunto de valores já enviados/conhecidos por esse vizinho.
+       
+        # Mapeia Nó[id] -> conjunto de valores já enviados
         self.sent_to_neighbor = defaultdict(set)
+        
         self.node.event_manager.subscribe("ROUND_STARTED", self.on_round_started)
 
     def mark_known_by_neighbor(self, neighbor_id, values):
-        """Registra valores que o vizinho já possui (ex.: recebidos diretamente dele)."""
+        """Registra valores que o vizinho já possui"""
         if neighbor_id != self.node.process_id:
             self.sent_to_neighbor[neighbor_id].update(values)
 
@@ -35,7 +37,7 @@ class Client:
         )
 
     async def disseminate(self, round_number):
-        """Envia para cada vizinho ativo apenas os valores que ele ainda não recebeu."""
+        """Envia os valores para os vizinhos"""
         for peer_id, peer_ip in list(self.node.peers.items()):
             if peer_id == self.node.process_id or peer_id not in self.node.correct_processes:
                 continue
