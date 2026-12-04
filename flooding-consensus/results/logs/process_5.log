@@ -1,2 +1,9 @@
-[P5] Iniciando com valor {50}
-[P5] Decisão final: 10
+[P5] Iniciando com valor [20]
+[P5] ROUND_STARTED 1
+[P5] ROUND_STARTED 2
+[P5] ROUND_STARTED 3
+[P5] Falha confirmada em P1 (rodada 3). Ativos: [2, 3, 4, 5, 6, 7, 8, 9, 10], Falhos: [1]
+[P5] Falha confirmada em P6 (rodada 3). Ativos: [2, 3, 4, 5, 7, 8, 9, 10], Falhos: [1, 6]
+[P5] Falha confirmada em P10 (rodada 3). Ativos: [2, 3, 4, 5, 7, 8, 9], Falhos: [1, 6, 10]
+[P5] ROUND_STARTED 4
+[P5] ROUND_STARTED 5

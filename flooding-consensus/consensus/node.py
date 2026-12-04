@@ -83,6 +83,7 @@ class Node:
         self.socket_manager = SocketManager(self, port)
 
         self.event_manager.subscribe("NODE_STARTED", self.on_node_started)
+        self.event_manager.subscribe("ROUND_STARTED", self.on_round_started_log)
         self.event_manager.subscribe("ROUND_COMPLETED", self.on_round_completed)
 
     def get_correct_peers(self):
@@ -104,6 +105,10 @@ class Node:
         """Inicia a primeira rodada"""
         await self.event_manager.publish("ROUND_STARTED", {"round": self.current_round})
 
+    async def on_round_started_log(self, data):
+        """Registra o início da rodada no log para monitoramento externo."""
+        print(f"[P{self.process_id}] ROUND_STARTED {data['round']}", flush=True)
+
     async def on_round_completed(self, data):
         """Avança para a próxima rodada ou finaliza o consenso ao término das rodadas."""
         completed_round = data["round"]
@@ -121,12 +126,12 @@ class Node:
             "CONSENSUS_REACHED",
             {"decision": self.decision, "rounds": self.current_round},
         )
-        print(f"[P{self.process_id}] Decisão final: {self.decision}")
+        print(f"[P{self.process_id}] Decisão final: {self.decision}", flush=True)
         self._finished_event.set()
 
     async def run(self):
         """Inicializa rede, barramento de eventos e aguarda a conclusão do consenso."""
-        print(f"[P{self.process_id}] Iniciando com valor {sorted(self.values)}")
+        print(f"[P{self.process_id}] Iniciando com valor {sorted(self.values)}", flush=True)
 
         await self.socket_manager.start()
         await self.event_manager.start()

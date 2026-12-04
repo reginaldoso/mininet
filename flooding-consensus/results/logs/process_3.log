@@ -1,2 +1,9 @@
-[P3] Iniciando com valor {30}
-[P3] Decisão final: 10
+[P3] Iniciando com valor [40]
+[P3] ROUND_STARTED 1
+[P3] ROUND_STARTED 2
+[P3] ROUND_STARTED 3
+[P3] Falha confirmada em P1 (rodada 3). Ativos: [2, 3, 4, 5, 6, 7, 8, 9, 10], Falhos: [1]
+[P3] Falha confirmada em P6 (rodada 3). Ativos: [2, 3, 4, 5, 7, 8, 9, 10], Falhos: [1, 6]
+[P3] Falha confirmada em P10 (rodada 3). Ativos: [2, 3, 4, 5, 7, 8, 9], Falhos: [1, 6, 10]
+[P3] ROUND_STARTED 4
+[P3] ROUND_STARTED 5

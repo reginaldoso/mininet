@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+import random
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -51,6 +52,12 @@ def build_parser():
         type=int,
         default=None,
         help="Quantidade de processos com falha (obrigatório no Modo 2: 1 <= failures < n).",
+    )
+    parser.add_argument(
+        "--fail-round",
+        type=int,
+        default=None,
+        help="Rodada específica para injetar falhas no Modo 2 (omitir = aleatória).",
     )
     parser.add_argument("--port", type=int, default=5000, help="Porta UDP dos processos.")
     parser.add_argument(
@@ -100,7 +107,16 @@ def resolve_configuration(args):
     return mode, processes, rounds, failures
 
 
-def start_experiment(mode, processes_count, rounds, failures, port=5000, timeout=1.5, open_cli=False):
+def start_experiment(
+    mode,
+    processes_count,
+    rounds,
+    failures,
+    port=5000,
+    timeout=1.5,
+    open_cli=False,
+    fail_round=None,
+):
     from mininet.cli import CLI
     from mininet.log import setLogLevel
     from mininet.net import Mininet
@@ -117,10 +133,13 @@ def start_experiment(mode, processes_count, rounds, failures, port=5000, timeout
     net = Mininet(topo=topo, controller=Controller, autoSetMacs=True)
 
     processes_by_id = {}
-    failing_nodes = []
+    failure_schedule = {}
     if mode == 2:
         injector = FailureInjector(fail_count=failures)
-        failing_nodes = injector.select_nodes(processes_count)
+        failure_schedule = injector.select_failure_schedule(
+            processes_count, rounds, fail_round=fail_round
+        )
+    failing_nodes = list(failure_schedule.keys())
 
     try:
         net.start()
@@ -130,13 +149,13 @@ def start_experiment(mode, processes_count, rounds, failures, port=5000, timeout
 
         print("\n===== INICIANDO CONSENSO =====")
         print(f"Modo: {mode} | Processos: {processes_count} | Rodadas: {rounds} | Falhas: {failures}")
-        if failing_nodes:
-            print(f"Processos selecionados para falha: {failing_nodes}")
+        if failure_schedule:
+            print(f"Cronograma de falhas (processo -> rodada): {failure_schedule}")
 
         time.sleep(1)
 
         for i, host in enumerate(hosts, start=1):
-            value = i * 10
+            value = random.randint(10, 50)
             command = [
                 "python3",
                 str(PROJECT_ROOT / "main.py"),
@@ -159,12 +178,7 @@ def start_experiment(mode, processes_count, rounds, failures, port=5000, timeout
             )
             processes_by_id[i] = (process, logfile)
 
-        if mode == 2 and failing_nodes:
-            # Aguarda os processos subirem os sockets e injeta as falhas durante a execução.
-            time.sleep(1.0)
-            for node_id in failing_nodes:
-                FailureInjector.inject_failure(processes_by_id, node_id)
-
+        pending_failures = dict(failure_schedule)
         surviving_ids = [
             pid for pid in processes_by_id if pid not in failing_nodes
         ]
@@ -172,14 +186,26 @@ def start_experiment(mode, processes_count, rounds, failures, port=5000, timeout
         deadline = time.time() + max_wait
 
         while time.time() < deadline:
+            for node_id, target_round in list(pending_failures.items()):
+                log_path = PROJECT_ROOT / "results" / "logs" / f"process_{node_id}.log"
+                if log_path.exists():
+                    content = log_path.read_text(encoding="utf-8", errors="ignore")
+                    if f"ROUND_STARTED {target_round}" in content:
+                        FailureInjector.inject_failure(processes_by_id, node_id)
+                        del pending_failures[node_id]
+
             if all(processes_by_id[pid][0].poll() is not None for pid in surviving_ids):
                 break
-            time.sleep(0.2)
+            time.sleep(0.05)
 
         print("\n===== RESULTADOS =====")
         for pid in sorted(processes_by_id):
             log_path = PROJECT_ROOT / "results" / "logs" / f"process_{pid}.log"
-            status = "FALHA INJETADA" if pid in failing_nodes else "ATIVO"
+            status = (
+                f"FALHA INJETADA (rodada {failure_schedule[pid]})"
+                if pid in failure_schedule
+                else "ATIVO"
+            )
             print(f"\n--- P{pid} ({status}) ---")
             if log_path.exists():
                 print(log_path.read_text(encoding="utf-8").strip())
@@ -212,4 +238,5 @@ if __name__ == "__main__":
         port=parsed_args.port,
         timeout=parsed_args.timeout,
         open_cli=parsed_args.cli,
+        fail_round=parsed_args.fail_round,
     )

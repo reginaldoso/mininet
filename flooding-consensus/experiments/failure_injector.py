@@ -39,6 +39,24 @@ class FailureInjector:
             )
         return sorted(self._rng.sample(range(1, total_nodes + 1), self.fail_count))
 
+    def select_failure_schedule(self, total_nodes, total_rounds, fail_round=None):
+        """Retorna um dicionário {node_id: rodada_da_falha}."""
+        selected = self.select_nodes(total_nodes)
+        if not selected:
+            return {}
+
+        if fail_round is not None:
+            if fail_round < 1 or fail_round > total_rounds:
+                raise ValueError(
+                    f"fail_round deve estar entre 1 e {total_rounds}."
+                )
+            return {node_id: fail_round for node_id in selected}
+
+        return {
+            node_id: self._rng.randint(1, total_rounds)
+            for node_id in selected
+        }
+
     @staticmethod
     def inject_failure(processes_by_id, node_id):
         """Simula falha por parada (crash) encerrando o processo do nó no Mininet."""

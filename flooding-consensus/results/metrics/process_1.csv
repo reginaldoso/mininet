@@ -1,2 +1,2 @@
 process_id,execution_time,messages_sent,messages_received,rounds,decision,success
-1,6.0527424812316895,8,8,1,,False
+1,5.840851306915283,31,26,5,10,True
